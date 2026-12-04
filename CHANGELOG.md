@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — unreleased
 
-- Tolerate IQ Gateway firmware (observed on D8.3.5427) that answers `/ivp/sc/sched` with the malformed status line `HTTP/1.1 0`. A read that hits it falls back once to a minimal pinned-TLS reader for that path; commands are never resent to discover it and are sent exactly once afterwards.
-- Add redacted debug logging for gateway transport failures (`custom_components.enphase_local_control`), so setup errors such as "Could not read the local gateway" can be diagnosed.
+- Adapt the compatibility fix from PR #2 for gateways that return the exact malformed status line `HTTP/1.1 0` on `GET /ivp/sc/sched`. Commands keep the normal HTTP transport and are never replayed.
+- Tighten response framing and aggregate size limits, and log only safe error categories and numeric status.
+- Accept a raw gateway JWT or a single JSON-string wrapper, including 180-day tokens. Use text negotiation for the token endpoint while keeping JSON for login.
+- Distinguish malformed login replies, unsupported token formats, expired tokens and wrong-gateway audiences using fixed, credential-free setup errors.
+- Keep expiry, audience, certificate pin and authenticated gateway-read validation.
 
 ## 0.4.0
 
