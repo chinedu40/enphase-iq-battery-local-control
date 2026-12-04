@@ -77,6 +77,10 @@
       "cloud_mfa_required": "Enphase requires browser sign-in or additional verification. Choose Manual and obtain a JWT from the Enphase token portal. Keep MFA enabled.",
       "cloud_cannot_connect": "Could not connect securely to Enphase for a token. Check internet access and try again, or choose Manual.",
       "cloud_token_error": "Enphase did not return a current gateway JWT. Check the gateway serial and account access, or obtain a token manually.",
+      "cloud_login_response_invalid": "Enphase returned an unreadable sign-in response before token retrieval. Try again later, or choose Manual and enter a gateway JWT.",
+      "cloud_token_format_invalid": "Enphase returned a token response the integration could not read. Choose Manual or report this failure without sharing the token.",
+      "cloud_token_expired": "Enphase returned an already-expired token. Check Home Assistant's date and time, or choose Manual and enter a current gateway JWT.",
+      "cloud_token_wrong_audience": "The returned token audience does not match the requested gateway. Check the gateway serial and account access, or choose Manual.",
       "invalid_serial": "Enter the IQ Gateway serial as exactly 12 digits."
     },
     "abort": {

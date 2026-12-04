@@ -34,6 +34,8 @@ from .cloud_auth import (
     CloudInvalidAuth,
     CloudMFARequired,
     CloudTokenError,
+    CloudTokenReason,
+    CloudTokenStage,
     request_gateway_token,
 )
 from .const import (
@@ -228,8 +230,22 @@ class EnphaseLocalControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors["base"] = "cloud_mfa_required"
         except CloudCommunicationError:
             errors["base"] = "cloud_cannot_connect"
-        except CloudTokenError:
-            errors["base"] = "cloud_token_error"
+        except CloudTokenError as err:
+            errors["base"] = {
+                (
+                    CloudTokenStage.LOGIN,
+                    CloudTokenReason.INVALID_RESPONSE,
+                ): "cloud_login_response_invalid",
+                (
+                    CloudTokenStage.TOKEN,
+                    CloudTokenReason.INVALID_FORMAT,
+                ): "cloud_token_format_invalid",
+                (CloudTokenStage.TOKEN, CloudTokenReason.EXPIRED): "cloud_token_expired",
+                (
+                    CloudTokenStage.TOKEN,
+                    CloudTokenReason.AUDIENCE_MISMATCH,
+                ): "cloud_token_wrong_audience",
+            }.get((err.stage, err.reason), "cloud_token_error")
         except AuthenticationError:
             errors["base"] = "invalid_auth"
         except PermissionDeniedError:

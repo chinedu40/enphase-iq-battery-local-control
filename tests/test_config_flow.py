@@ -22,6 +22,8 @@ from custom_components.enphase_local_control.cloud_auth import (
     CloudInvalidAuth,
     CloudMFARequired,
     CloudTokenError,
+    CloudTokenReason,
+    CloudTokenStage,
 )
 from custom_components.enphase_local_control.const import DOMAIN
 
@@ -680,6 +682,46 @@ async def test_automatic_token_setup_trusts_before_login_and_controls_retention(
         (CloudMFARequired("Browser verification required"), "cloud_mfa_required"),
         (CloudCommunicationError("Service unavailable"), "cloud_cannot_connect"),
         (CloudTokenError("No usable token returned"), "cloud_token_error"),
+        (
+            CloudTokenError(
+                "Unreadable sign-in response",
+                stage=CloudTokenStage.LOGIN,
+                reason=CloudTokenReason.INVALID_RESPONSE,
+            ),
+            "cloud_login_response_invalid",
+        ),
+        (
+            CloudTokenError(
+                "Unsupported token format",
+                stage=CloudTokenStage.TOKEN,
+                reason=CloudTokenReason.INVALID_FORMAT,
+            ),
+            "cloud_token_format_invalid",
+        ),
+        (
+            CloudTokenError(
+                "Expired token",
+                stage=CloudTokenStage.TOKEN,
+                reason=CloudTokenReason.EXPIRED,
+            ),
+            "cloud_token_expired",
+        ),
+        (
+            CloudTokenError(
+                "Wrong audience",
+                stage=CloudTokenStage.TOKEN,
+                reason=CloudTokenReason.AUDIENCE_MISMATCH,
+            ),
+            "cloud_token_wrong_audience",
+        ),
+        (
+            CloudTokenError(
+                "Invalid expiry",
+                stage=CloudTokenStage.TOKEN,
+                reason=CloudTokenReason.INVALID_EXPIRY,
+            ),
+            "cloud_token_error",
+        ),
     ],
 )
 async def test_automatic_cloud_errors_do_not_persist_or_expose_credentials(

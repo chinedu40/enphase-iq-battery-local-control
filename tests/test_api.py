@@ -6,6 +6,7 @@ import asyncio
 import base64
 import importlib.util
 import json
+import logging
 import ssl
 import sys
 from datetime import UTC, datetime
@@ -209,12 +210,14 @@ async def test_invalid_response_text_is_never_in_errors(raw):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [TimeoutError(TOKEN), aiohttp.ClientConnectionError(TOKEN)])
-async def test_uncertain_post_transport_failure_is_not_retried(failure):
+async def test_uncertain_post_transport_failure_is_not_retried(failure, caplog):
+    caplog.set_level(logging.DEBUG, logger=_SPEC.name)
     session = FakeSession(failure)
     client = api.GatewayClient(session, "envoy.local", TOKEN)
     with pytest.raises(api.CommunicationError) as caught:
         await client.set_override(2)
     assert TOKEN not in str(caught.value)
+    assert TOKEN not in caplog.text
     assert len(session.calls) == 1
 
 
@@ -239,12 +242,14 @@ async def test_supplied_sha256_pin_and_mismatch():
 
 
 @pytest.mark.asyncio
-async def test_tls_errors_do_not_fall_back_to_unverified_tls():
+async def test_tls_errors_do_not_fall_back_to_unverified_tls(caplog):
+    caplog.set_level(logging.DEBUG, logger=_SPEC.name)
     session = FakeSession(ssl.SSLError(TOKEN))
     client = api.GatewayClient(session, "envoy.local", TOKEN)
     with pytest.raises(api.CertificateError) as caught:
         await client.get_scheduler()
     assert TOKEN not in str(caught.value)
+    assert TOKEN not in caplog.text
     assert len(session.calls) == 1
 
 
