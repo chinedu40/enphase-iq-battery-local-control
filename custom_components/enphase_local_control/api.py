@@ -35,7 +35,9 @@ _CLOSE_TIMEOUT = 1.0
 # Some IQ Gateway firmware (observed on D8.3.5427) answers /ivp/sc/sched with
 # the status line "HTTP/1.1 0" followed by normal headers and a valid body.
 # aiohttp rightly rejects that line, so such paths use a minimal reader instead.
-_STATUS_LINE = re.compile(rb"HTTP/1\.[01] ([0-9]{1,3})(?: [^\r\n]*)?")
+_SCHEDULER_PATH = "/ivp/sc/sched"
+_STATUS_LINE = re.compile(rb"HTTP/1\.[01] ([1-9][0-9]{2})(?: [\x09\x20-\x7e\x80-\xff]*)?")
+_HEADER_NAME = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 
 def _is_bad_status_line(err: BaseException) -> bool:
@@ -50,8 +52,8 @@ def _describe(err: BaseException) -> str:
     """Summarize an error for debug logs without request headers or credentials."""
     if isinstance(err, aiohttp.ClientResponseError):
         # Its repr includes RequestInfo headers, which carry the Authorization token.
-        return f"{type(err).__name__}: status={err.status} message={err.message!r}"
-    return f"{type(err).__name__}: {err}"
+        return f"{type(err).__name__}: status={err.status}"
+    return type(err).__name__
 
 
 class EnphaseApiError(Exception):
@@ -233,28 +235,28 @@ class GatewayClient:
         payload: dict[str, Any] | None = None,
         authenticated: bool = True,
     ) -> bytes:
-        if path in self._raw_paths:
-            return await self._raw_request(
-                method, path, payload=payload, authenticated=authenticated
-            )
+        scheduler_read = method == "GET" and path == _SCHEDULER_PATH and payload is None
+        if scheduler_read and path in self._raw_paths:
+            return await self._raw_get_scheduler(authenticated=authenticated)
         try:
             return await self._aiohttp_request(
                 method, path, payload=payload, authenticated=authenticated
             )
         except _BadStatusLine:
-            if method != "GET":
+            if method == "POST":
                 # The command may already have been applied. Never resend it;
                 # the controller reconciles by reading the scheduler back.
                 raise CommandError("The gateway acknowledgement could not be read.") from None
+            if not scheduler_read:
+                raise CommunicationError(
+                    "The local gateway did not respond successfully."
+                ) from None
             _LOGGER.debug(
                 "Gateway sent a malformed HTTP status line for %s; "
                 "using the tolerant reader for this path",
                 path,
             )
-            self._raw_paths.add(path)
-            return await self._raw_request(
-                method, path, payload=payload, authenticated=authenticated
-            )
+            return await self._raw_get_scheduler(authenticated=authenticated)
 
     async def _aiohttp_request(
         self,
@@ -315,21 +317,18 @@ class GatewayClient:
         context.verify_mode = ssl.CERT_NONE
         return context
 
-    async def _raw_request(
+    async def _raw_get_scheduler(
         self,
-        method: str,
-        path: str,
         *,
-        payload: dict[str, Any] | None,
         authenticated: bool,
     ) -> bytes:
-        """Send one request over a dedicated TLS connection and parse leniently.
+        """Read the scheduler over TLS, tolerating only its known zero status.
 
-        Only the status line is treated leniently: a status of 0 is accepted as
-        success when the gateway also sends a body; callers still validate it.
+        This reader cannot send a command or access another path. The pin is
+        checked before writing any request bytes; callers still validate JSON.
         """
+        method, path = "GET", _SCHEDULER_PATH
         address = urlsplit(self._base_url)
-        body = b"" if payload is None else json.dumps(payload).encode()
         lines = [
             f"{method} {path} HTTP/1.1",
             f"Host: {address.netloc}",
@@ -338,11 +337,7 @@ class GatewayClient:
         ]
         if authenticated:
             lines.append("Authorization: Bearer " + self._token)
-        if payload is not None:
-            lines.append("Content-Type: application/json")
-        if payload is not None or method == "POST":
-            lines.append(f"Content-Length: {len(body)}")
-        request = ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+        request = ("\r\n".join(lines) + "\r\n\r\n").encode()
 
         writer: asyncio.StreamWriter | None = None
         try:
@@ -362,11 +357,12 @@ class GatewayClient:
                         raise CertificateError("The gateway certificate could not be verified.")
                 writer.write(request)
                 await writer.drain()
-                status, headers = await _read_head(reader)
+                status, headers, header_bytes = await _read_head(reader)
                 self._check_status(200 if status == 0 else status, method)
                 if status == 0:
+                    self._raw_paths.add(path)
                     _LOGGER.debug("%s %s: accepted HTTP status 0 from the gateway", method, path)
-                return await _read_body(reader, headers)
+                return await _read_body(reader, headers, header_bytes=header_bytes)
         except EnphaseApiError:
             raise
         except ssl.SSLError as err:
@@ -484,37 +480,50 @@ async def _close_writer(writer: asyncio.StreamWriter) -> None:
             await writer.wait_closed()
 
 
-async def _read_head(reader: asyncio.StreamReader) -> tuple[int, dict[str, str]]:
+def _parse_header(line: bytes) -> tuple[str, str]:
+    """Parse a field without accepting whitespace in names or control bytes."""
+    name, separator, value = line.partition(b":")
+    if (
+        not separator
+        or _HEADER_NAME.fullmatch(name) is None
+        or any(byte < 32 and byte != 9 or byte == 127 for byte in value)
+    ):
+        raise InvalidResponseError("The gateway returned malformed HTTP headers.")
+    return name.decode("ascii").casefold(), value.strip(b" \t").decode("latin-1")
+
+
+async def _read_head(reader: asyncio.StreamReader) -> tuple[int, dict[str, str], int]:
     head = await reader.readuntil(b"\r\n\r\n")
     if len(head) > _MAX_HEADER_BYTES:
         raise InvalidResponseError("The gateway response headers were too large.")
     status_line, *header_lines = head[:-4].split(b"\r\n")
-    match = _STATUS_LINE.fullmatch(status_line)
-    if match is None:
-        raise InvalidResponseError("The gateway returned an unexpected HTTP status.")
+    if status_line == b"HTTP/1.1 0":
+        status = 0
+    else:
+        match = _STATUS_LINE.fullmatch(status_line)
+        if match is None:
+            raise InvalidResponseError("The gateway returned an unexpected HTTP status.")
+        status = int(match.group(1))
     headers: dict[str, str] = {}
     for line in header_lines:
-        name, separator, value = line.partition(b":")
-        if not separator or not name.strip():
-            raise InvalidResponseError("The gateway returned malformed HTTP headers.")
-        try:
-            key = name.strip().decode("ascii").casefold()
-            text = value.strip().decode("latin-1")
-        except UnicodeError:
-            raise InvalidResponseError("The gateway returned malformed HTTP headers.") from None
+        key, text = _parse_header(line)
         headers[key] = f"{headers[key]}, {text}" if key in headers else text
-    return int(match.group(1)), headers
+    return status, headers, len(head)
 
 
-async def _read_body(reader: asyncio.StreamReader, headers: dict[str, str]) -> bytes:
+async def _read_body(
+    reader: asyncio.StreamReader, headers: dict[str, str], *, header_bytes: int
+) -> bytes:
     encoding = headers.get("transfer-encoding", "").casefold()
-    if encoding:
+    if "transfer-encoding" in headers:
+        if "content-length" in headers:
+            raise InvalidResponseError("The gateway returned ambiguous HTTP body framing.")
         if encoding != "chunked":
             raise InvalidResponseError("The gateway used an unsupported transfer encoding.")
-        return await _read_chunked(reader)
+        return await _read_chunked(reader, header_bytes=header_bytes)
     length = headers.get("content-length")
     if length is not None:
-        if not length.isdigit():
+        if re.fullmatch(r"[0-9]{1,20}", length) is None:
             raise InvalidResponseError("The gateway returned malformed HTTP headers.")
         size = int(length)
         if size > _MAX_RESPONSE_BYTES:
@@ -528,18 +537,25 @@ async def _read_body(reader: asyncio.StreamReader, headers: dict[str, str]) -> b
     return bytes(body)
 
 
-async def _read_chunked(reader: asyncio.StreamReader) -> bytes:
+async def _read_chunked(reader: asyncio.StreamReader, *, header_bytes: int) -> bytes:
     body = bytearray()
     while True:
-        size_line = (await reader.readuntil(b"\r\n"))[:-2].split(b";", 1)[0].strip()
+        size_line = (await reader.readuntil(b"\r\n"))[:-2].split(b";", 1)[0]
         if not size_line or not re.fullmatch(rb"[0-9a-fA-F]{1,8}", size_line):
             raise InvalidResponseError("The gateway returned a malformed chunked body.")
         size = int(size_line, 16)
         if size == 0:
-            # Discard optional trailers up to the terminating blank line.
-            while await reader.readuntil(b"\r\n") != b"\r\n":
-                pass
-            return bytes(body)
+            # Count all trailer lines against the same cumulative header limit.
+            while True:
+                trailer = await reader.readuntil(b"\r\n")
+                header_bytes += len(trailer)
+                if header_bytes > _MAX_HEADER_BYTES:
+                    raise InvalidResponseError("The gateway response headers were too large.")
+                if trailer == b"\r\n":
+                    return bytes(body)
+                key, _ = _parse_header(trailer[:-2])
+                if key in {"content-length", "transfer-encoding"}:
+                    raise InvalidResponseError("The gateway returned ambiguous HTTP body framing.")
         if len(body) + size > _MAX_RESPONSE_BYTES:
             raise InvalidResponseError("The gateway response was too large.")
         body.extend(await reader.readexactly(size))

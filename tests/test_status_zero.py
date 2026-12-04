@@ -51,24 +51,40 @@ def _bad_status_error(method: str = "GET") -> aiohttp.ClientResponseError:
 
 
 class FakeSession:
-    """aiohttp session stand-in that raises preset errors."""
+    """aiohttp session stand-in serving normal replies or preset errors."""
 
-    def __init__(self, *errors: BaseException) -> None:
-        self.errors = list(errors)
+    def __init__(self, *responses: Any) -> None:
+        self.responses = list(responses)
         self.calls: list[str] = []
+        self.kwargs: list[dict[str, Any]] = []
 
-    def request(self, method: str, url: str, **_kwargs: Any):
+    def request(self, method: str, url: str, **kwargs: Any):
         self.calls.append(method)
-        error = self.errors.pop(0)
+        self.kwargs.append(kwargs)
+        response = self.responses.pop(0)
 
         class _Context:
             async def __aenter__(self):
-                raise error
+                if isinstance(response, BaseException):
+                    raise response
+                return response
 
             async def __aexit__(self, *_args):
                 return False
 
         return _Context()
+
+
+class FakeResponse:
+    status = 200
+
+    def __init__(self, data: Any) -> None:
+        self.body = json.dumps(data).encode()
+        self.content_length = len(self.body)
+        self.content = self
+
+    async def iter_chunked(self, _size: int):
+        yield self.body
 
 
 class FakeTLS:
@@ -172,29 +188,27 @@ async def test_unlearned_command_is_never_resent(connector):
 
 
 async def test_learned_command_is_sent_exactly_once(connector):
-    session = FakeSession(_bad_status_error())
-    fake = connector(_reply(SCHEDULER), _reply(SCHEDULER | {"acb_debug_mode": 3}))
+    session = FakeSession(_bad_status_error(), FakeResponse({"acb_debug_mode": 3}))
+    fake = connector(_reply(SCHEDULER))
     client = _client(session)
     await client.get_scheduler()
 
     assert (await client.set_override(3))["acb_debug_mode"] == 3
-    assert session.calls == ["GET"]
-    assert len(fake.writers) == 2
-    request = bytes(fake.writers[1].sent)
-    head, body = request.split(b"\r\n\r\n", 1)
-    assert head.startswith(b"POST /ivp/sc/sched HTTP/1.1\r\n")
-    assert b"Content-Type: application/json" in head
-    assert f"Content-Length: {len(body)}".encode() in head
-    assert json.loads(body) == {"acb_debug_mode": 3}
+    assert session.calls == ["GET", "POST"]
+    assert session.kwargs[1]["json"] == {"acb_debug_mode": 3}
+    assert len(fake.writers) == 1
+    assert bytes(fake.writers[0].sent).startswith(b"GET ")
 
 
 async def test_learned_command_with_wrong_ack_is_rejected(connector):
-    session = FakeSession(_bad_status_error())
-    connector(_reply(SCHEDULER), _reply(SCHEDULER | {"acb_debug_mode": 1}))
+    session = FakeSession(_bad_status_error(), FakeResponse({"acb_debug_mode": 1}))
+    fake = connector(_reply(SCHEDULER))
     client = _client(session)
     await client.get_scheduler()
     with pytest.raises(api.CommandError):
         await client.set_override(3)
+    assert session.calls == ["GET", "POST"]
+    assert len(fake.writers) == 1
 
 
 async def test_pin_mismatch_sends_nothing(connector):
@@ -218,7 +232,7 @@ async def test_without_pin_uses_normal_certificate_verification(connector):
 async def test_chunked_body_and_reason_phrase(connector):
     raw = json.dumps(SCHEDULER).encode()
     reply = (
-        b"HTTP/1.1 0 \r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
         + f"{len(raw[:10]):x}\r\n".encode()
         + raw[:10]
         + b"\r\n"
@@ -257,8 +271,19 @@ async def test_real_statuses_keep_their_meaning(connector, status, error):
     [
         b"garbage\r\n\r\n{}",
         b"HTTP/2 0\r\n\r\n{}",
+        b"HTTP/1.0 0\r\n\r\n{}",
+        b"HTTP/1.1 00\r\n\r\n{}",
+        b"HTTP/1.1 000\r\n\r\n{}",
+        b"HTTP/1.1 0 Ignored\r\n\r\n{}",
+        b"HTTP/1.1 0 \r\n\r\n{}",
         b"HTTP/1.1 0\r\nno-colon-header\r\n\r\n{}",
         b"HTTP/1.1 0\r\nContent-Length: -1\r\n\r\n{}",
+        b"HTTP/1.1 0\r\nContent-Length: \xb2\r\n\r\n{}",
+        b"HTTP/1.1 0\r\nContent-Length: " + b"0" * 5000 + b"2\r\n\r\n{}",
+        b"HTTP/1.1 0\r\nContent-Length : 2\r\n\r\n{}",
+        b"HTTP/1.1 0\r\nX-Invalid: value\x00\r\n\r\n{}",
+        b"HTTP/1.1 0\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n0\r\n\r\n",
+        b"HTTP/1.1 0\r\nTransfer-Encoding: \r\nContent-Length: 2\r\n\r\n{}",
         b"HTTP/1.1 0\r\nTransfer-Encoding: gzip\r\n\r\n{}",
         b"HTTP/1.1 0\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n{}\r\n0\r\n\r\n",
         b"HTTP/1.1 0\r\nContent-Length: 2\r\n\r\nno",
@@ -307,7 +332,8 @@ async def test_other_client_errors_are_unchanged_and_logs_are_redacted(connector
     with pytest.raises(api.CommunicationError):
         await _client(FakeSession(other)).get_scheduler()
     assert fake.writers == []
-    assert "Invalid header value" in caplog.text
+    assert "ClientResponseError: status=400" in caplog.text
+    assert "Invalid header value" not in caplog.text
     assert TOKEN not in caplog.text
 
 
@@ -344,3 +370,103 @@ async def test_controller_reconciles_unreadable_ack_without_resending(connector)
     assert session.calls == ["POST", "GET"]
     assert len(fake.writers) == 1
     assert bytes(fake.writers[0].sent).startswith(b"GET ")
+
+
+@pytest.mark.parametrize("operation", ["get_info", "get_status"])
+async def test_malformed_status_on_other_reads_never_uses_raw_reader(connector, operation):
+    session = FakeSession(_bad_status_error())
+    fake = connector()
+    with pytest.raises(api.CommunicationError):
+        await getattr(_client(session), operation)()
+    assert session.calls == ["GET"]
+    assert fake.writers == []
+
+
+async def test_learned_scheduler_does_not_switch_a_later_post_to_raw(connector):
+    session = FakeSession(_bad_status_error(), _bad_status_error("POST"))
+    fake = connector(_reply(SCHEDULER))
+    client = _client(session)
+    await client.get_scheduler()
+    with pytest.raises(api.CommandError):
+        await client.set_override(2)
+    assert session.calls == ["GET", "POST"]
+    assert len(fake.writers) == 1
+    assert bytes(fake.writers[0].sent).startswith(b"GET ")
+
+
+@pytest.mark.parametrize("version", [b"HTTP/1.0", b"HTTP/1.1"])
+async def test_normal_success_status_still_works_and_does_not_learn_zero_quirk(connector, version):
+    raw = json.dumps(SCHEDULER).encode()
+    fake = connector(
+        version + b" 200 OK\r\nContent-Length: " + str(len(raw)).encode() + b"\r\n\r\n" + raw
+    )
+    session = FakeSession(_bad_status_error(), FakeResponse(SCHEDULER))
+    client = _client(session)
+    assert await client.get_scheduler() == SCHEDULER
+    assert await client.get_scheduler() == SCHEDULER
+    assert session.calls == ["GET", "GET"]
+    assert len(fake.writers) == 1
+
+
+def _chunked_reply(trailers: bytes) -> bytes:
+    raw = json.dumps(SCHEDULER).encode()
+    return (
+        b"HTTP/1.1 0\r\nTransfer-Encoding: chunked\r\n\r\n"
+        + f"{len(raw):x}\r\n".encode()
+        + raw
+        + b"\r\n0\r\n"
+        + trailers
+        + b"\r\n"
+    )
+
+
+async def test_valid_trailer_is_allowed(connector):
+    connector(_chunked_reply(b"X-Checksum: example\r\n"))
+    assert await _client(FakeSession(_bad_status_error())).get_scheduler() == SCHEDULER
+
+
+async def test_aggregate_trailers_cannot_bypass_header_limit(connector):
+    trailers = b"X-Pad: abc\r\n" * 10000
+    assert len(trailers) > api._MAX_HEADER_BYTES
+    fake = connector(_chunked_reply(trailers))
+    with pytest.raises(api.InvalidResponseError, match="headers were too large"):
+        await _client(FakeSession(_bad_status_error())).get_scheduler()
+    assert fake.writers[0].closed
+
+
+async def test_initial_headers_and_trailers_share_one_limit(connector, monkeypatch):
+    reply = _chunked_reply(b"X-Pad: " + b"a" * 30 + b"\r\n")
+    header_bytes = len(reply.split(b"\r\n\r\n", 1)[0]) + 4
+    monkeypatch.setattr(api, "_MAX_HEADER_BYTES", header_bytes + 20)
+    connector(reply)
+    with pytest.raises(api.InvalidResponseError, match="headers were too large"):
+        await _client(FakeSession(_bad_status_error())).get_scheduler()
+
+
+@pytest.mark.parametrize(
+    "trailer",
+    [b"Content-Length: 2\r\n", b"Transfer-Encoding: chunked\r\n", b"Invalid Trailer: text\r\n"],
+)
+async def test_trailers_cannot_change_framing_or_use_invalid_names(connector, trailer):
+    connector(_chunked_reply(trailer))
+    with pytest.raises(api.InvalidResponseError):
+        await _client(FakeSession(_bad_status_error())).get_scheduler()
+
+
+async def test_real_parser_response_with_reflected_token_is_not_logged(connector, caplog):
+    parser = aiohttp.http_parser.HttpResponseParser(None, asyncio.get_running_loop(), 65536)
+    with pytest.raises(aiohttp.http_exceptions.InvalidHeader) as rejected:
+        parser.feed_data(
+            b"HTTP/1.1 200 OK\r\nX-Reflected-Auth: " + TOKEN.encode() + b"\x00\r\n\r\n"
+        )
+    assert TOKEN in str(rejected.value)
+    url = URL("https://gateway.local/ivp/sc/sched")
+    info = aiohttp.RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
+    failure = aiohttp.ClientResponseError(info, (), status=400, message=str(rejected.value))
+    fake = connector()
+    caplog.set_level(logging.DEBUG, logger=_SPEC.name)
+    with pytest.raises(api.CommunicationError):
+        await _client(FakeSession(failure)).get_scheduler()
+    assert "ClientResponseError: status=400" in caplog.text
+    assert TOKEN not in caplog.text
+    assert fake.writers == []
