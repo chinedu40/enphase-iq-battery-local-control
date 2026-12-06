@@ -29,6 +29,28 @@ _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10.0)
 class CloudAuthError(Exception):
     """A cloud authentication failure with a safe, credential-free message."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        stage: CloudTokenStage | None = None,
+        reason: CloudTokenReason | None = None,
+        http_status: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.stage = stage if isinstance(stage, CloudTokenStage) else None
+        self.reason = reason if isinstance(reason, CloudTokenReason) else None
+        self.http_status = (
+            http_status if type(http_status) is int and 100 <= http_status <= 599 else None
+        )
+
+    @property
+    def diagnostic_code(self) -> str | None:
+        """Return only allowlisted categories, never response text or claims."""
+        if self.stage is None or self.reason is None:
+            return None
+        return f"{self.stage.value}.{self.reason.value}"
+
 
 class CloudInvalidAuth(CloudAuthError):
     """Enphase rejected the supplied account credentials."""
@@ -45,24 +67,6 @@ class CloudCommunicationError(CloudAuthError):
 class CloudTokenError(CloudAuthError):
     """Enphase did not return a usable JWT for the requested gateway."""
 
-    def __init__(
-        self,
-        message: str,
-        *,
-        stage: CloudTokenStage | None = None,
-        reason: CloudTokenReason | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.stage = stage if isinstance(stage, CloudTokenStage) else None
-        self.reason = reason if isinstance(reason, CloudTokenReason) else None
-
-    @property
-    def diagnostic_code(self) -> str | None:
-        """Return only allowlisted categories, never response text or claims."""
-        if self.stage is None or self.reason is None:
-            return None
-        return f"{self.stage.value}.{self.reason.value}"
-
 
 class CloudTokenStage(StrEnum):
     """Known stages of automatic token acquisition."""
@@ -75,6 +79,8 @@ class CloudTokenStage(StrEnum):
 class CloudTokenReason(StrEnum):
     """Static failure categories safe for UI messages and diagnostics."""
 
+    CONNECTION = "connection"
+    INTERACTIVE_SIGN_IN = "interactive_sign_in"
     INVALID_SERIAL = "invalid_serial"
     RESPONSE_TOO_LARGE = "response_too_large"
     HTTP_STATUS = "http_status"
@@ -85,10 +91,13 @@ class CloudTokenReason(StrEnum):
     AUDIENCE_MISMATCH = "audience_mismatch"
 
 
-def _interactive_sign_in() -> CloudMFARequired:
+def _interactive_sign_in(stage: CloudTokenStage, status: int) -> CloudMFARequired:
     return CloudMFARequired(
         "Enphase requires browser sign-in or additional verification. "
-        "Obtain a gateway token in the Enphase token portal and enter it manually."
+        "Obtain a gateway token in the Enphase token portal and enter it manually.",
+        stage=stage,
+        reason=CloudTokenReason.INTERACTIVE_SIGN_IN,
+        http_status=status,
     )
 
 
@@ -101,19 +110,19 @@ async def _post(
     payload: dict[str, str] | None = None,
 ) -> tuple[int, bytes, bool]:
     """Make exactly one bounded POST with normal public certificate verification."""
+    status = None
     try:
         async with session.post(
             url,
             data=data,
             json=payload,
-            headers={
-                "Accept": "text/plain" if stage == CloudTokenStage.TOKEN else "application/json"
-            },
+            headers={"Accept": "*/*"},
             ssl=True,
             allow_redirects=False,
             raise_for_status=False,
             timeout=_REQUEST_TIMEOUT,
         ) as response:
+            status = response.status
             if (
                 response.content_length is not None
                 and response.content_length > _MAX_RESPONSE_BYTES
@@ -122,6 +131,7 @@ async def _post(
                     "The Enphase authentication response was too large.",
                     stage=stage,
                     reason=CloudTokenReason.RESPONSE_TOO_LARGE,
+                    http_status=status,
                 )
             body = bytearray()
             async for chunk in response.content.iter_chunked(16 * 1024):
@@ -131,39 +141,50 @@ async def _post(
                         "The Enphase authentication response was too large.",
                         stage=stage,
                         reason=CloudTokenReason.RESPONSE_TOO_LARGE,
+                        http_status=status,
                     )
             content_type = response.headers.get("Content-Type", "").lower()
             is_html = "text/html" in content_type or body.lstrip().startswith(b"<")
-            return response.status, bytes(body), is_html
+            return status, bytes(body), is_html
     except (TimeoutError, aiohttp.ClientError, OSError, ssl.SSLError, RuntimeError):
         raise CloudCommunicationError(
-            "Could not connect securely to Enphase. Check internet access and try again later."
+            "Could not connect securely to Enphase. Check internet access and try again later.",
+            stage=stage,
+            reason=CloudTokenReason.CONNECTION,
+            http_status=status,
         ) from None
 
 
 def _check_status(status: int, *, stage: CloudTokenStage) -> None:
     if 300 <= status < 400:
-        raise _interactive_sign_in()
+        raise _interactive_sign_in(stage, status)
     if status in (400, 401, 403):
         raise CloudInvalidAuth(
             "Enphase rejected the sign-in request. Check the account details, "
-            "or enter a token manually if the account requires additional verification."
+            "or enter a token manually if the account requires additional verification.",
+            stage=stage,
+            reason=CloudTokenReason.HTTP_STATUS,
+            http_status=status,
         )
     if status == 429 or status >= 500:
         raise CloudCommunicationError(
-            "Enphase authentication is temporarily unavailable. Try again later."
+            "Enphase authentication is temporarily unavailable. Try again later.",
+            stage=stage,
+            reason=CloudTokenReason.HTTP_STATUS,
+            http_status=status,
         )
     if status != 200:
         raise CloudTokenError(
             "Enphase did not return a usable authentication response.",
             stage=stage,
             reason=CloudTokenReason.HTTP_STATUS,
+            http_status=status,
         )
 
 
-def _login_session(raw: bytes, *, is_html: bool) -> str:
+def _login_session(raw: bytes, *, is_html: bool, status: int) -> str:
     if is_html:
-        raise _interactive_sign_in()
+        raise _interactive_sign_in(CloudTokenStage.LOGIN, status)
     try:
         reply = json.loads(raw)
     except (UnicodeError, ValueError, RecursionError):
@@ -171,18 +192,20 @@ def _login_session(raw: bytes, *, is_html: bool) -> str:
             "Enphase returned an invalid sign-in response.",
             stage=CloudTokenStage.LOGIN,
             reason=CloudTokenReason.INVALID_RESPONSE,
+            http_status=status,
         ) from None
     if not isinstance(reply, dict):
         raise CloudTokenError(
             "Enphase returned an invalid sign-in response.",
             stage=CloudTokenStage.LOGIN,
             reason=CloudTokenReason.INVALID_RESPONSE,
+            http_status=status,
         )
     # The published recipe requires session_id. MFA sign-ins may omit it; do not
     # invent a challenge exchange or encourage disabling account protection.
     session_id = reply.get("session_id")
     if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 4096:
-        raise _interactive_sign_in()
+        raise _interactive_sign_in(CloudTokenStage.LOGIN, status)
     return session_id
 
 
@@ -192,9 +215,9 @@ def _decode_segment(segment: str) -> Any:
     return json.loads(base64.b64decode(encoded, altchars=b"-_", validate=True))
 
 
-def _token_hint_checks(raw: bytes, serial: str, *, is_html: bool) -> str:
+def _token_hint_checks(raw: bytes, serial: str, *, is_html: bool, status: int) -> str:
     if is_html:
-        raise _interactive_sign_in()
+        raise _interactive_sign_in(CloudTokenStage.TOKEN, status)
     try:
         token = raw.decode("utf-8").strip()
         # Accept one JSON string representation of the same compact JWT. Do not
@@ -216,6 +239,7 @@ def _token_hint_checks(raw: bytes, serial: str, *, is_html: bool) -> str:
             "Enphase returned an unsupported gateway token format.",
             stage=CloudTokenStage.TOKEN,
             reason=CloudTokenReason.INVALID_FORMAT,
+            http_status=status,
         ) from None
 
     try:
@@ -230,12 +254,14 @@ def _token_hint_checks(raw: bytes, serial: str, *, is_html: bool) -> str:
             "Enphase returned a gateway token without a usable expiry.",
             stage=CloudTokenStage.TOKEN,
             reason=CloudTokenReason.INVALID_EXPIRY,
+            http_status=status,
         ) from None
     if expires_at <= datetime.now(UTC):
         raise CloudTokenError(
             "Enphase returned a gateway token that has already expired.",
             stage=CloudTokenStage.TOKEN,
             reason=CloudTokenReason.EXPIRED,
+            http_status=status,
         )
     if "aud" in claims:
         audience = claims["aud"]
@@ -251,6 +277,7 @@ def _token_hint_checks(raw: bytes, serial: str, *, is_html: bool) -> str:
                 "Enphase returned a token for a different gateway audience.",
                 stage=CloudTokenStage.TOKEN,
                 reason=CloudTokenReason.AUDIENCE_MISMATCH,
+                http_status=status,
             )
     return token
 
@@ -285,7 +312,7 @@ async def request_gateway_token(
         data={"user[email]": username, "user[password]": password},
     )
     _check_status(status, stage=CloudTokenStage.LOGIN)
-    session_id = _login_session(raw, is_html=is_html)
+    session_id = _login_session(raw, is_html=is_html, status=status)
     status, raw, is_html = await _post(
         session,
         _TOKEN_URL,
@@ -293,4 +320,4 @@ async def request_gateway_token(
         payload={"session_id": session_id, "serial_num": serial, "username": username},
     )
     _check_status(status, stage=CloudTokenStage.TOKEN)
-    return _token_hint_checks(raw, serial, is_html=is_html)
+    return _token_hint_checks(raw, serial, is_html=is_html, status=status)

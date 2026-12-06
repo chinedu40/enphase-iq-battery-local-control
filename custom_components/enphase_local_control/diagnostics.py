@@ -15,7 +15,7 @@ async def async_get_config_entry_diagnostics(
     state = coordinator.controller.state
     expiry = coordinator.client.token_metadata.expires_at
     return {
-        "integration_version": "0.4.1",
+        "integration_version": "0.4.1rc2",
         "gateway_firmware": coordinator.info.firmware,
         "poll_interval_seconds": entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
         "available": coordinator.controller.available,

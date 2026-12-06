@@ -2,7 +2,7 @@
 
 A Home Assistant custom integration for controlling an Enphase IQ Battery through its local IQ Gateway. Choose **Charge from grid**, **Discharge to grid**, **Restrict discharge**, or **Zero Net**. Only one mode can be selected at a time. The integration can run alongside Enphase monitoring.
 
-The **0.4.1 candidate** adds a narrowly scoped scheduler-read fallback for a malformed gateway HTTP status line, and compatibility with a JSON-string-wrapped JWT response. It also distinguishes several automatic authentication failures. The reported cause of [issue #3](https://github.com/chinedu40/enphase-iq-battery-local-control/issues/3) remains unconfirmed; these changes have not been tested with the reporter's account or gateway.
+The **0.4.1 test builds** add support for a malformed scheduler status line seen on some gateways and for a JWT returned as a JSON string. In [issue #3](https://github.com/chinedu40/enphase-iq-battery-local-control/issues/3), the first candidate worked with a manual JWT but Automatic sign-in still failed. The [new tests](TESTING.md) distinguish the cloud sign-in step from the token request. The cause on the affected account is still unknown.
 
 [![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=chinedu40&repository=enphase-iq-battery-local-control&category=integration)
 
@@ -49,6 +49,7 @@ This is an independent community integration for compatible IQ Gateway firmware.
 - **Gateway token rejected:** use **Reconfigure** to obtain or paste a replacement. A Home Assistant access token cannot be used here.
 - **Automatic sign-in response unreadable:** the login response could not be read before a token was obtained. Retry later or choose Manual.
 - **Automatic token response unreadable:** Enphase returned an unsupported response format. Choose Manual and include the displayed error category in a report; do not include the response body or token.
+- If Automatic shows an HTTP error, report the step and numeric status shown on the form. A successful standalone login only tells you how that request was handled. Keep using Manual if the service requests interactive sign-in.
 - **Automatic token expired:** check Home Assistant's date and time and obtain a current token.
 - **Automatic token audience mismatch:** check that the requested gateway serial and account access are correct. A token for another gateway is not accepted.
 - **Certificate changed:** verify that the gateway address and serial are correct before trusting the new certificate.

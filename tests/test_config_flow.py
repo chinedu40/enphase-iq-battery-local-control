@@ -8,6 +8,7 @@ import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from homeassistant.helpers.translation import async_get_translations
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.enphase_local_control.api import (
@@ -719,8 +720,51 @@ async def test_automatic_token_setup_trusts_before_login_and_controls_retention(
                 "Invalid expiry",
                 stage=CloudTokenStage.TOKEN,
                 reason=CloudTokenReason.INVALID_EXPIRY,
+                http_status=200,
             ),
-            "cloud_token_error",
+            "cloud_token_expiry_invalid",
+        ),
+        (
+            CloudTokenError(
+                "Input", stage=CloudTokenStage.INPUT, reason=CloudTokenReason.INVALID_SERIAL
+            ),
+            "cloud_invalid_serial",
+        ),
+        (
+            CloudTokenError(
+                PASSWORD,
+                stage=CloudTokenStage.LOGIN,
+                reason=CloudTokenReason.RESPONSE_TOO_LARGE,
+                http_status=200,
+            ),
+            "cloud_response_too_large",
+        ),
+        (
+            CloudCommunicationError(
+                PASSWORD,
+                stage=CloudTokenStage.LOGIN,
+                reason=CloudTokenReason.HTTP_STATUS,
+                http_status=429,
+            ),
+            "cloud_service_unavailable",
+        ),
+        (
+            CloudTokenError(
+                PASSWORD,
+                stage=CloudTokenStage.LOGIN,
+                reason=CloudTokenReason.HTTP_STATUS,
+                http_status=406,
+            ),
+            "cloud_login_http_status",
+        ),
+        (
+            CloudTokenError(
+                PASSWORD,
+                stage=CloudTokenStage.TOKEN,
+                reason=CloudTokenReason.HTTP_STATUS,
+                http_status=406,
+            ),
+            "cloud_token_http_status",
         ),
     ],
 )
@@ -745,6 +789,16 @@ async def test_automatic_cloud_errors_do_not_persist_or_expose_credentials(
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "user"
     assert result["errors"]["base"] == error_key
+    # Mirror the frontend lookup using HA's actual installed custom integration translations.
+    translations = await async_get_translations(hass, "en", "config", {DOMAIN})
+    template = translations[f"component.{DOMAIN}.config.error.{error_key}"]
+    message = template.format(**result["description_placeholders"])
+    assert "{" not in message
+    assert PASSWORD not in message
+    if error.diagnostic_code:
+        assert error.diagnostic_code in message
+    if error.http_status is not None:
+        assert f"HTTP {error.http_status}" in message
     assert PASSWORD not in repr(result)
     assert ISSUED_TOKEN not in repr(result)
     assert PASSWORD not in caplog.text
@@ -752,6 +806,33 @@ async def test_automatic_cloud_errors_do_not_persist_or_expose_credentials(
     assert hass.config_entries.async_entries(DOMAIN) == []
     mocked_flow_client.assert_not_called()
     gateway.get_scheduler.assert_not_awaited()
+    gateway.set_override.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
+async def test_cloud_failure_in_existing_entry_preserves_working_token(
+    hass: HomeAssistant, gateway, mocked_flow_client, cloud_services, source
+):
+    entry = existing_entry(hass)
+    before = dict(entry.data)
+    cloud_services.request.side_effect = CloudTokenError(
+        PASSWORD, stage=CloudTokenStage.TOKEN, reason=CloudTokenReason.HTTP_STATUS, http_status=406
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": source, "entry_id": entry.entry_id},
+        data=entry.data if source == SOURCE_REAUTH else None,
+    )
+    user_input = dict(AUTOMATIC_INPUT)
+    if source == SOURCE_REAUTH:
+        user_input.pop("host")
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], user_input)
+    assert result["errors"] == {"base": "cloud_token_http_status"}
+    assert result["description_placeholders"]["detail"] == " [token.http_status, HTTP 406]"
+    assert entry.data == before
+    assert PASSWORD not in repr(result)
+    assert TOKEN not in repr(result)
+    mocked_flow_client.assert_not_called()
     gateway.set_override.assert_not_awaited()
 
 

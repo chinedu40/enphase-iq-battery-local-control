@@ -1,6 +1,8 @@
 # v0.4.1 candidate validation
 
-This candidate has been tested locally with Python 3.14.2 and Home Assistant 2026.10.2 using simulated gateway and cloud responses. The reviewed candidate suite passed **365 tests and 11 subtests**. Statement coverage was **95%**. Ruff lint and format checks passed. Tests block network sockets; the result establishes the simulated cases below, not compatibility with every gateway or a successful live account login.
+The original candidate at `396df72` passed 365 tests and 11 subtests with Python 3.14.2 and Home Assistant 2026.10.2. Its statement coverage was 95%. The automated tests block external sockets and use simulated responses.
+
+Build A passed **380 tests and 11 subtests** with network sockets blocked, 95% statement coverage, Ruff lint and formatting checks, and the isolated Home Assistant 2026.11.0 Marketplace installation check.
 
 ## Scheduler-read fallback
 
@@ -10,11 +12,11 @@ Coverage includes certificate mismatch before request bytes are sent, normal TLS
 
 ## Automatic JWT compatibility and error reporting
 
-The token endpoint requests plain text; login continues to request JSON. Regression tests accept raw JWTs and exactly one JSON string containing a JWT, including a 180-day token. They reject JSON objects, arrays, nested string wrappers and malformed token contents. Existing finite future-expiry and audience checks remain in place, followed by the existing pinned local gateway checks before a candidate token is accepted or saved.
+Build A (`0.4.1rc2`) uses `Accept: */*` for sign-in and token retrieval. It keeps the existing Home Assistant session across both calls. The login still sends form data, and the token call still sends JSON. The code accepts a compact JWT or a single JSON string containing it, including a 180-day token. The expiry and audience checks and the authenticated reads against the pinned gateway remain in place.
 
-Setup reports separate, fixed messages for an unreadable login response, unsupported token format, expired token and wrong gateway audience. Allowlisted stage/reason categories contain no account names, passwords, session identifiers, gateway serials, token values or raw response text. Invalid expiry metadata and legacy errors retain a safe generic fallback. MFA/browser-required sign-in continues to use Manual authentication. Cloud session handling has not changed.
+Tests exercise the two cloud steps separately. A simulated HTTP 406 can occur at either step, and previously both failures produced the same generic setup error. A 406 has never been observed from the affected Home Assistant installation. Safe error messages do not include response bodies, identifiers, credentials or tokens.
 
-These tests demonstrate a response-format compatibility gap and the proposed handling. They do **not** establish the cause of [issue #3](https://github.com/chinedu40/enphase-iq-battery-local-control/issues/3): the failing automatic response and the reporter's sanitized working script are not available, and the candidate has not been tested with that account.
+[The reporter](https://github.com/chinedu40/enphase-iq-battery-local-control/issues/3#issuecomment-7455849931) tested the original candidate and confirmed manual JWT access worked. Automatic sign-in failed with the same gateway serial that worked in the standalone script. The exact cause is still unknown.
 
 ## Retained controls and authentication protections
 
@@ -24,6 +26,6 @@ Certificate review, manual and automatic setup, opt-in renewal, failure backoff,
 
 ## Limits and outstanding acceptance
 
-No live Home Assistant installation, gateway command or Enphase account sign-in was performed for this candidate. Automated tests cannot prove that the affected firmware or reporter's account behaves identically to the simulated responses. Supervised read-only checks on the affected systems remain useful before claiming those reports are resolved; see [TESTING.md](TESTING.md).
+Local tests do not sign in to Enphase or send a command to a live gateway. The new builds need an affected-account retest before issue #3 can be marked resolved. See [the test instructions](TESTING.md).
 
-The candidate also passed an isolated Home Assistant 2026.11.0 Marketplace installation check using a GitHub-shaped archive of the local candidate tree, mocked GitHub metadata/downloads and blocked network I/O. Marketplace detected and installed the integration, all 19 component files matched, and the loader imported the installed component, config flow and switches. This does not constitute deployment to a user's running Home Assistant.
+The Marketplace check uses Home Assistant 2026.11.0, mocked GitHub metadata and downloads, and blocked network I/O. It checks the installed component files, config flow, switch imports and translations in an isolated Home Assistant configuration.

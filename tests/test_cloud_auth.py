@@ -122,8 +122,8 @@ async def test_exact_official_protocol_with_public_tls_and_no_role_guessing(capl
         "username": USERNAME,
     }
     assert token_call["data"] is None
-    assert login_call["headers"] == {"Accept": "application/json"}
-    assert token_call["headers"] == {"Accept": "text/plain"}
+    assert login_call["headers"] == {"Accept": "*/*"}
+    assert token_call["headers"] == {"Accept": "*/*"}
     assert PASSWORD not in repr(token_call)
     for call in session.calls:
         assert call["ssl"] is True
@@ -190,6 +190,7 @@ async def test_token_failure_categories_are_static_without_exposing_claims(claim
     assert error.value.stage is cloud_auth.CloudTokenStage.TOKEN
     assert error.value.reason is reason
     assert error.value.diagnostic_code == f"token.{reason.value}"
+    assert error.value.http_status == 200
     for secret in (token, USERNAME, PASSWORD, SESSION_ID, SERIAL, "999999999999"):
         assert secret not in str(error.value)
         assert secret not in repr(vars(error.value))
@@ -215,15 +216,17 @@ async def test_unexpected_http_status_retains_stage_without_raw_response(stage):
     assert PASSWORD not in str(error.value)
 
 
-def test_legacy_or_untrusted_diagnostic_values_keep_safe_fallback():
+@pytest.mark.parametrize("bad_status", [True, 0, 99, 600, 406.5, "406", PASSWORD])
+def test_legacy_or_untrusted_diagnostic_values_keep_safe_fallback(bad_status):
     legacy = cloud_auth.CloudTokenError("No usable token returned")
     assert legacy.stage is None and legacy.reason is None
     assert legacy.diagnostic_code is None
     untrusted = cloud_auth.CloudTokenError(
-        "No usable token returned", stage=PASSWORD, reason=SESSION_ID
+        "No usable token returned", stage=PASSWORD, reason=SESSION_ID, http_status=bad_status
     )
     assert untrusted.stage is None and untrusted.reason is None
     assert untrusted.diagnostic_code is None
+    assert untrusted.http_status is None
 
 
 @pytest.mark.parametrize(
@@ -256,6 +259,7 @@ async def test_missing_credentials_are_rejected_without_requests(username, passw
         (403, cloud_auth.CloudInvalidAuth),
         (302, cloud_auth.CloudMFARequired),
         (404, cloud_auth.CloudTokenError),
+        (406, cloud_auth.CloudTokenError),
         (429, cloud_auth.CloudCommunicationError),
         (500, cloud_auth.CloudCommunicationError),
     ],
@@ -268,6 +272,8 @@ async def test_http_errors_are_static_redacted_and_never_followed_or_retried(
     with pytest.raises(error_type) as error:
         await request(session)
     assert all(secret not in str(error.value) for secret in (USERNAME, PASSWORD, SESSION_ID))
+    assert error.value.http_status == status
+    assert error.value.stage == stage
     assert len(session.calls) == (2 if stage == "token" else 1)
     assert failure.exited
 
@@ -322,6 +328,8 @@ async def test_network_failure_is_safe_and_post_is_never_retried(stage, failure)
         await request(session)
     assert "private" not in str(error.value)
     assert error.value.__suppress_context__
+    assert error.value.http_status is None
+    assert error.value.diagnostic_code == f"{stage}.connection"
     assert len(session.calls) == (2 if stage == "token" else 1)
 
 
@@ -340,8 +348,10 @@ async def test_response_size_is_bounded_even_without_content_length(declared, st
         declared_length=128 * 1024 + 1 if declared else None,
     )
     session = Session(*([good_login(), failure] if stage == "token" else [failure]))
-    with pytest.raises(cloud_auth.CloudTokenError):
+    with pytest.raises(cloud_auth.CloudTokenError) as error:
         await request(session)
+    assert error.value.diagnostic_code == f"{stage}.response_too_large"
+    assert error.value.http_status == 200
     assert failure.exited
 
 
