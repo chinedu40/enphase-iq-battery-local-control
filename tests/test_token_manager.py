@@ -87,7 +87,7 @@ async def test_due_token_is_validated_pinned_and_replaced_atomically(env):
     old_data = dict(env.entry.data)
     assert await env.manager.async_ensure_token()
     env.request.assert_awaited_once_with(
-        env.session, old_data["username"], old_data["password"], old_data["serial"]
+        env.hass, old_data["username"], old_data["password"], old_data["serial"]
     )
     env.validator_factory.assert_called_once_with(
         env.session,

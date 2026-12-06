@@ -36,8 +36,8 @@ from .cloud_auth import (
     CloudMFARequired,
     CloudTokenReason,
     CloudTokenStage,
-    request_gateway_token,
 )
+from .cloud_session import request_gateway_token
 from .const import (
     AUTH_AUTOMATIC,
     AUTH_MANUAL,
@@ -248,7 +248,7 @@ class EnphaseLocalControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         return await self.async_step_gateway_serial()
                     data[CONF_SERIAL] = identity.serial
                 data[CONF_TOKEN] = await request_gateway_token(
-                    async_get_clientsession(self.hass),
+                    self.hass,
                     data[CONF_USERNAME],
                     data[CONF_PASSWORD],
                     data[CONF_SERIAL],
