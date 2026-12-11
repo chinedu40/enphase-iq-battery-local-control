@@ -13,5 +13,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/chinedu40/enphase-iq-battery-local-control/issues",
   "requirements": [],
-  "version": "0.4.1rc3"
+  "version": "0.4.1"
 }

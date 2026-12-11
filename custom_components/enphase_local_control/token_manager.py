@@ -20,8 +20,8 @@ from .cloud_auth import (
     CloudInvalidAuth,
     CloudMFARequired,
     CloudTokenError,
+    request_gateway_token,
 )
-from .cloud_session import request_gateway_token
 from .const import CONF_FINGERPRINT, CONF_SERIAL
 
 _MAX_CHECK_INTERVAL = timedelta(minutes=15)
@@ -166,7 +166,7 @@ class TokenManager:
             expected_unique_id = self.entry.unique_id
             try:
                 candidate = await request_gateway_token(
-                    self.hass,
+                    self.session,
                     data[CONF_USERNAME],
                     data[CONF_PASSWORD],
                     data[CONF_SERIAL],

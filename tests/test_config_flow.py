@@ -620,8 +620,7 @@ async def test_automatic_token_setup_trusts_before_login_and_controls_retention(
         assert kwargs["fingerprint"] == PIN
         return GatewayIdentity(serial=SERIAL, model="IQ Gateway")
 
-    async def issue_token(cloud_hass, username, password, serial):
-        assert cloud_hass is hass
+    async def issue_token(session, username, password, serial):
         order.append("cloud_token")
         assert (username, password, serial) == (USERNAME, PASSWORD, SERIAL)
         return ISSUED_TOKEN

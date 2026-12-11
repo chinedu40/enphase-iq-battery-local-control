@@ -2,7 +2,7 @@
 
 A Home Assistant custom integration for controlling an Enphase IQ Battery through its local IQ Gateway. Choose **Charge from grid**, **Discharge to grid**, **Restrict discharge**, or **Zero Net**. Only one mode can be selected at a time. The integration can run alongside Enphase monitoring.
 
-The **0.4.1 test builds** add support for a malformed scheduler status line seen on some gateways and for a JWT returned as a JSON string. In [issue #3](https://github.com/chinedu40/enphase-iq-battery-local-control/issues/3), the first candidate worked with a manual JWT but Automatic sign-in still failed. The [new tests](TESTING.md) distinguish the cloud sign-in step from the token request. The cause on the affected account is still unknown.
+**Version 0.4.1** improves Automatic sign-in and supports scheduler reads on gateways that return `HTTP/1.1 0`. If Automatic failed on an earlier version, use **Reconfigure → Automatic** on your existing entry. The setup form now shows which step failed and the HTTP status when available. [Successful Home Assistant 2026.11 retest](https://github.com/chinedu40/enphase-iq-battery-local-control/issues/3#issuecomment-7597533163)
 
 [![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=chinedu40&repository=enphase-iq-battery-local-control&category=integration)
 
