@@ -30,10 +30,12 @@ from .api import (
 )
 from .certificate import CertificateDetails, probe_certificate
 from .cloud_auth import (
+    CloudAuthError,
     CloudCommunicationError,
     CloudInvalidAuth,
     CloudMFARequired,
-    CloudTokenError,
+    CloudTokenReason,
+    CloudTokenStage,
     request_gateway_token,
 )
 from .const import (
@@ -53,6 +55,33 @@ from .const import (
     NAME,
 )
 from .controller import ModeController, UnsupportedModes
+
+
+def _cloud_error_key(err: CloudAuthError) -> str:
+    """Map to localized advice without returning any server-supplied text."""
+    if isinstance(err, CloudInvalidAuth):
+        return "cloud_invalid_auth"
+    if isinstance(err, CloudMFARequired):
+        return "cloud_mfa_required"
+    if isinstance(err, CloudCommunicationError):
+        if err.reason == CloudTokenReason.HTTP_STATUS:
+            return "cloud_service_unavailable"
+        return "cloud_cannot_connect"
+    if err.reason == CloudTokenReason.HTTP_STATUS:
+        if err.stage == CloudTokenStage.LOGIN:
+            return "cloud_login_http_status"
+        if err.stage == CloudTokenStage.TOKEN:
+            return "cloud_token_http_status"
+    if err.reason == CloudTokenReason.RESPONSE_TOO_LARGE:
+        return "cloud_response_too_large"
+    return {
+        (CloudTokenStage.INPUT, CloudTokenReason.INVALID_SERIAL): "cloud_invalid_serial",
+        (CloudTokenStage.LOGIN, CloudTokenReason.INVALID_RESPONSE): "cloud_login_response_invalid",
+        (CloudTokenStage.TOKEN, CloudTokenReason.INVALID_FORMAT): "cloud_token_format_invalid",
+        (CloudTokenStage.TOKEN, CloudTokenReason.INVALID_EXPIRY): "cloud_token_expiry_invalid",
+        (CloudTokenStage.TOKEN, CloudTokenReason.EXPIRED): "cloud_token_expired",
+        (CloudTokenStage.TOKEN, CloudTokenReason.AUDIENCE_MISMATCH): "cloud_token_wrong_audience",
+    }.get((err.stage, err.reason), "cloud_token_error")
 
 
 def _token_field() -> TextSelector:
@@ -97,7 +126,9 @@ class EnphaseLocalControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._pending_certificate = None
         self._pending_binding = None
 
-    def _connection_form(self, errors: dict[str, str] | None = None) -> FlowResult:
+    def _connection_form(
+        self, errors: dict[str, str] | None = None, *, placeholders: dict[str, str] | None = None
+    ) -> FlowResult:
         entry = self._entry()
         existing = entry.data if entry else {}
         fields: dict = {}
@@ -129,7 +160,10 @@ class EnphaseLocalControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         ] = bool
         fields[vol.Optional(CONF_TOKEN)] = _token_field()
         return self.async_show_form(
-            step_id=step_id, errors=errors or {}, data_schema=vol.Schema(fields)
+            step_id=step_id,
+            errors=errors or {},
+            description_placeholders=placeholders,
+            data_schema=vol.Schema(fields),
         )
 
     def _input_data(self, user_input: dict[str, Any]) -> dict[str, Any]:
@@ -222,14 +256,16 @@ class EnphaseLocalControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             validated = await self._validate(data)
             if data.get(CONF_SERIAL) and validated[CONF_SERIAL] != data[CONF_SERIAL]:
                 return self.async_abort(reason="wrong_gateway")
-        except CloudInvalidAuth:
-            errors["base"] = "cloud_invalid_auth"
-        except CloudMFARequired:
-            errors["base"] = "cloud_mfa_required"
-        except CloudCommunicationError:
-            errors["base"] = "cloud_cannot_connect"
-        except CloudTokenError:
-            errors["base"] = "cloud_token_error"
+        except CloudAuthError as err:
+            self._clear_pending()
+            # Only fixed codes and validated HTTP status numbers reach the form.
+            code = err.diagnostic_code
+            if code and err.http_status is not None:
+                code = f"{code}, HTTP {err.http_status}"
+            return self._connection_form(
+                {"base": _cloud_error_key(err)},
+                placeholders={"detail": f" [{code}]" if code else ""},
+            )
         except AuthenticationError:
             errors["base"] = "invalid_auth"
         except PermissionDeniedError:
