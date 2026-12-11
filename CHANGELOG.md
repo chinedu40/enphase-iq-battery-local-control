@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.1 — unreleased
+## 0.4.1
 
 - Adapt the compatibility fix from PR #2 for gateways that return the exact malformed status line `HTTP/1.1 0` on `GET /ivp/sc/sched`. Commands keep the normal HTTP transport and are never replayed.
 - Tighten response framing and aggregate size limits, and log only safe error categories and numeric status.

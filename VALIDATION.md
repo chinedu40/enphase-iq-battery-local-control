@@ -1,4 +1,4 @@
-# v0.4.1 candidate validation
+# v0.4.1 validation
 
 Version 0.4.1 uses the runtime code and tests from [Build A](https://github.com/chinedu40/enphase-iq-battery-local-control/commit/a17cfd5b243737e5609e36e9313674c51b861693). The suite passed **380 tests and 11 subtests** with Python 3.14.2 and Home Assistant 2026.10.2, with external sockets blocked and 95% statement coverage. Ruff lint and formatting checks passed.
 
