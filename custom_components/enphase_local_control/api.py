@@ -37,6 +37,7 @@ _CLOSE_TIMEOUT = 1.0
 # aiohttp rightly rejects that line, so such paths use a minimal reader instead.
 _SCHEDULER_PATH = "/ivp/sc/sched"
 _STATUS_LINE = re.compile(rb"HTTP/1\.[01] ([1-9][0-9]{2})(?: [\x09\x20-\x7e\x80-\xff]*)?")
+_STATUS_ZERO_LINES = frozenset({b"HTTP/1.1 0", b"HTTP/1.1 0 "})
 _HEADER_NAME = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 
@@ -497,7 +498,8 @@ async def _read_head(reader: asyncio.StreamReader) -> tuple[int, dict[str, str],
     if len(head) > _MAX_HEADER_BYTES:
         raise InvalidResponseError("The gateway response headers were too large.")
     status_line, *header_lines = head[:-4].split(b"\r\n")
-    if status_line == b"HTTP/1.1 0":
+    if status_line in _STATUS_ZERO_LINES:
+        # D8.3.5427 sends "HTTP/1.1 0 " (trailing space, empty reason phrase).
         status = 0
     else:
         match = _STATUS_LINE.fullmatch(status_line)

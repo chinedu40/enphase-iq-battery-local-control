@@ -244,6 +244,14 @@ async def test_chunked_body_and_reason_phrase(connector):
     assert await _client(FakeSession(_bad_status_error())).get_scheduler() == SCHEDULER
 
 
+async def test_status_zero_with_trailing_space(connector):
+    """D8.3.5427 sends the status line with a trailing space (empty reason)."""
+    connector(
+        b"HTTP/1.1 0 \r\nContent-Type: application/json\r\n\r\n" + json.dumps(SCHEDULER).encode()
+    )
+    assert await _client(FakeSession(_bad_status_error())).get_scheduler() == SCHEDULER
+
+
 async def test_body_until_close_without_length(connector):
     connector(
         b"HTTP/1.1 0\r\nContent-Type: application/json\r\n\r\n" + json.dumps(SCHEDULER).encode()
@@ -275,7 +283,6 @@ async def test_real_statuses_keep_their_meaning(connector, status, error):
         b"HTTP/1.1 00\r\n\r\n{}",
         b"HTTP/1.1 000\r\n\r\n{}",
         b"HTTP/1.1 0 Ignored\r\n\r\n{}",
-        b"HTTP/1.1 0 \r\n\r\n{}",
         b"HTTP/1.1 0\r\nno-colon-header\r\n\r\n{}",
         b"HTTP/1.1 0\r\nContent-Length: -1\r\n\r\n{}",
         b"HTTP/1.1 0\r\nContent-Length: \xb2\r\n\r\n{}",
