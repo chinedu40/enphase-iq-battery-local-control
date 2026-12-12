@@ -60,7 +60,7 @@ Download diagnostics from the integration entry when reporting an issue. They ex
 
 ### Gateway HTTP status-line compatibility
 
-Some gateway responses to `GET /ivp/sc/sched` use the invalid status line `HTTP/1.1 0`. If the normal HTTP client reports a bad status line for that scheduler read, the integration makes a read-only fallback request over TLS. The fallback accepts that exact zero-status line, checks normal HTTP statuses otherwise, and still validates the scheduler JSON and mode mapping. Other malformed status lines are rejected.
+Some gateway responses to `GET /ivp/sc/sched` use the invalid status line `HTTP/1.1 0`. If the normal HTTP client reports a bad status line for that scheduler read, the integration makes a read-only fallback request over TLS. The fallback accepts that zero-status line, with or without the single trailing space some firmware (D8.3.5427) sends, checks normal HTTP statuses otherwise, and still validates the scheduler JSON and mode mapping. Other malformed status lines are rejected.
 
 The fallback is restricted to the scheduler GET; it does not apply to cloud authentication, other local endpoints, or POST commands. It keeps the same certificate trust policy and checks a saved fingerprint before sending request bytes. Responses have time, header and body limits. A POST with an unreadable acknowledgement is never resent: the controller reads back the mode to reconcile the outcome. Selecting a new mode remains a separate explicit action.
 

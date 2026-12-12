@@ -4,7 +4,7 @@ Version 0.4.1 uses the runtime code and tests from [Build A](https://github.com/
 
 ## Scheduler-read fallback
 
-Tests exercise the malformed `HTTP/1.1 0` status line reported for `GET /ivp/sc/sched`. Only that scheduler GET can use the tolerant reader after the normal client's bad-status-line error. The reader accepts the exact zero-status line or a normally formed HTTP status, retains status/error handling and scheduler schema validation, and rejects other malformed replies.
+Tests exercise the malformed `HTTP/1.1 0` status line reported for `GET /ivp/sc/sched`. Only that scheduler GET can use the tolerant reader after the normal client's bad-status-line error. The reader accepts exactly `HTTP/1.1 0` or `HTTP/1.1 0 ` (trailing space, as sent by D8.3.5427) or a normally formed HTTP status, retains status/error handling and scheduler schema validation, and rejects other malformed replies.
 
 Coverage includes certificate mismatch before request bytes are sent, normal TLS verification without a pin, response time and size bounds, malformed and ambiguous HTTP framing, truncated responses, and chunked bodies. Debug errors contain fixed categories rather than response text or request credentials. Other local paths and cloud requests cannot use this fallback. If a command acknowledgement cannot be parsed, the controller reads back the mode and sends no further command.
 
